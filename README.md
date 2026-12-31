@@ -27,16 +27,28 @@ Without GeoMsh, you can still open finished `.msh` files.
 
 ## Examples
 
-The list has 2D models, 3D models and STEP parts. Three 2D models are in `examples` here: a microstrip line, a waveguide with
-a dielectric slab, and a shielded pair of wires. The others come from the GeoMsh folder. 2D models and STEP parts need a
-version of GeoMsh that supports them.
+| Group | Elements |
+|---|---|
+| 2D | triangles from GeoMsh (`microstrip2d`, `waveguide2d`, `pair2d`), quadrilaterals (`coax_quad2d`), and both (`layers_mixed2d`) |
+| 3D, tetrahedra | the models of GeoMsh |
+| 3D, other elements | hexahedra (`pipe_hex`), prisms (`chip_prism`), and hexahedra, pyramids and tetrahedra in one mesh (`box_mixed`) |
+| STEP parts | tetrahedra in the test parts of GeoMsh |
+
+GeoMsh makes triangles and tetrahedra only. The meshes with other elements are finished `.msh` files, written by
+`examples/make.py`. 2D models and STEP parts need a version of GeoMsh that supports them.
+
+| Hexahedra | Hexahedra, pyramids and tetrahedra |
+|---|---|
+| ![A pipe with a bend, cut open](docs/hexahedra.jpg) | ![A box with three types of elements](docs/mixed.jpg) |
 
 ## Use
 
 - **Open** a model (`.json`), a CAD part (`.step`) or a mesh (`.msh`, Gmsh's format 2.2), or drop it on the page.
 - **Edit** the model on the left and press Ctrl+Enter to mesh it again. Your files are never changed.
 - **Look around:** drag to turn, right-drag to pan, wheel to zoom, F to fit.
-- **Cut** along X, Y or Z, color by attribute or quality, hide regions, or show only poor elements.
+- **Cut** along X, Y or Z, color by attribute, element type or quality, hide regions, or show only poor elements.
+- **Quality** is 1 for ideal elements: 3 r/R for tetrahedra, 2 r/R for triangles, and the smallest scaled Jacobian of the corners
+  for all others. The two cannot be compared directly.
 
 | Section through a 3D mesh, colored by quality | Flat mesh with curved sides |
 |---|---|

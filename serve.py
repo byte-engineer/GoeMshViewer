@@ -32,13 +32,15 @@ def exe():
 
 
 def models():
-    return {f.name: f for d in FOLDERS if d.exists() for f in sorted(d.iterdir()) if f.suffix in (".json", ".step")}
+    return {f.name: f for d in FOLDERS if d.exists() for f in sorted(d.iterdir()) if f.suffix in (".json", ".step") or f.suffix == ".msh" and d == FOLDERS[0]}
 
 
 def group(path):
     if path.suffix == ".step":
         return "STEP parts"
-    return "2D" if re.search(r'"Dimension"\s*:\s*2\b', path.read_text(encoding="utf-8")) else "3D"
+    if path.suffix == ".msh":
+        return "2D" if path.stem.endswith("2d") else "3D, other elements"
+    return "2D" if re.search(r'"Dimension"\s*:\s*2\b', path.read_text(encoding="utf-8")) else "3D, tetrahedra"
 
 
 def step_model(path):
@@ -107,6 +109,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, [[name, group(f)] for name, f in models().items()])
             elif route == "/api/model" and data:
                 f = models()[data["name"]]
+                if f.suffix == ".msh":
+                    return self.reply(200, f.read_bytes(), "application/octet-stream")
                 self.reply(200, {"text": step_model(f) if f.suffix == ".step" else f.read_text(encoding="utf-8")})
             elif route == "/api/step" and data:  # a dropped STEP file
                 f = TMP / (re.sub(r"[^\w-]", "_", Path(data["name"]).stem) + ".step")

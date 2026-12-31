@@ -37,11 +37,11 @@
   <h1>GeoMsh Viewer</h1>
   <div class="row"><select id="models" class="grow" aria-label="Model"></select><button id="open">Open…</button></div>
   <input type="file" id="file" accept=".json,.step,.stp,.msh" hidden>
-  <textarea id="text" spellcheck="false" aria-label="Model file"></textarea>
+  <textarea id="text" spellcheck="false" aria-label="Model file" placeholder="A finished mesh, without a model"></textarea>
   <button id="mesh" title="Ctrl+Enter">Mesh</button>
   <pre id="log" role="status"></pre>
   <div id="controls" hidden>
-    <div class="row"><span>Color</span><select id="color" class="grow"><option value="attr">by attribute</option><option value="quality">by quality</option></select></div>
+    <div class="row"><span>Color</span><select id="color" class="grow"><option value="attr">by attribute</option><option value="shape">by element type</option><option value="quality">by quality</option></select></div>
     <div id="legend" hidden><div id="ramp" style="margin-top:8px"></div><div class="row"><span class="grow">0 poor</span><span>1 ideal</span></div></div>
     <label style="margin-top:8px"><input type="checkbox" id="edges" checked> Mesh edges</label>
     <div id="cutbox">
@@ -63,10 +63,26 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const MID = [[0,1],[1,2],[0,2],[0,3],[2,3],[1,3]];            // order of nodes in 10-node tetrahedra
-const FACES = [[1,2,3],[0,3,2],[0,1,3],[0,2,1]];
-const midOf = (a, b) => 4 + MID.findIndex(m => m.includes(a) && m.includes(b));
-const FACE6 = FACES.map(([a,b,c]) => [a, b, c, midOf(a,b), midOf(b,c), midOf(c,a)]);
+// Corners, edges in the order of Gmsh's middle nodes, faces, and for quality the neighbors of corners with the ideal product
+const SHAPES = {
+  line: {dim: 1, corners: 2, name: "Lines", edges: [[0,1]]},
+  tri: {dim: 2, corners: 3, name: "Triangles", color: "#5b9bd5", edges: [[0,1],[1,2],[2,0]]},
+  quad: {dim: 2, corners: 4, name: "Quadrilaterals", color: "#f0a04b", edges: [[0,1],[1,2],[2,3],[3,0]], frames: [[0,1,3],[1,2,0],[2,3,1],[3,0,2]], ideal: 1},
+  tet: {dim: 3, corners: 4, name: "Tetrahedra", color: "#5b9bd5", edges: [[0,1],[1,2],[0,2],[0,3],[2,3],[1,3]], faces: [[1,2,3],[0,3,2],[0,1,3],[0,2,1]]},
+  hex: {dim: 3, corners: 8, name: "Hexahedra", color: "#f0a04b", edges: [[0,1],[0,3],[0,4],[1,2],[1,5],[2,3],[2,6],[3,7],[4,5],[4,7],[5,6],[6,7]],
+    faces: [[0,3,2,1],[0,1,5,4],[0,4,7,3],[1,2,6,5],[2,3,7,6],[4,5,6,7]], frames: [[0,1,3,4],[1,2,0,5],[2,3,1,6],[3,0,2,7],[4,7,5,0],[5,4,6,1],[6,5,7,2],[7,6,4,3]], ideal: 1},
+  prism: {dim: 3, corners: 6, name: "Prisms", color: "#62b87a", edges: [[0,1],[0,2],[0,3],[1,2],[1,4],[2,5],[3,4],[3,5],[4,5]],
+    faces: [[0,2,1],[3,4,5],[0,1,4,3],[0,3,5,2],[1,2,5,4]], frames: [[0,1,2,3],[1,2,0,4],[2,0,1,5],[3,5,4,0],[4,3,5,1],[5,4,3,2]], ideal: Math.sqrt(3) / 2},
+  pyramid: {dim: 3, corners: 5, name: "Pyramids", color: "#d96a6a", edges: [[0,1],[0,3],[0,4],[1,2],[1,4],[2,3],[2,4],[3,4]],
+    faces: [[0,1,4],[3,0,4],[1,2,4],[2,3,4],[0,3,2,1]], frames: [[0,1,3,4],[1,2,0,4],[2,3,1,4],[3,0,2,4]], ideal: Math.SQRT1_2},
+};
+// Gmsh's numbers of element types of order 1 and 2, with their numbers of nodes
+const KINDS = {1: ["line", 2], 8: ["line", 3], 2: ["tri", 3], 9: ["tri", 6], 3: ["quad", 4], 16: ["quad", 8], 10: ["quad", 9], 4: ["tet", 4], 11: ["tet", 10],
+  5: ["hex", 8], 17: ["hex", 20], 12: ["hex", 27], 6: ["prism", 6], 18: ["prism", 15], 13: ["prism", 18], 7: ["pyramid", 5], 19: ["pyramid", 13], 14: ["pyramid", 14], 15: ["point", 1]};
+for (const k in KINDS) {
+  const [id, n] = KINDS[k], s = SHAPES[id], K = KINDS[k] = {...s, id, n};
+  if (s?.faces) K.nodes = n === s.corners ? s.faces : s.faces.map(f => [...f, ...f.map((a, i) => { const b = f[(i + 1) % f.length]; return s.corners + s.edges.findIndex(e => e.includes(a) && e.includes(b)); })]);
+}
 const PALETTE = ["#5b9bd5","#f0a04b","#62b87a","#d96a6a","#a98bd8","#c9b458","#4fc0c0","#e08bb8","#9aa5b4","#8fbf4d"];
 const rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
 const RAMP = ["#e0524f","#ee9a4a","#e8d95a","#68c480","#3a94c8"].map(rgb);
@@ -77,9 +93,8 @@ function parseMsh(buf) {
   const b = new Uint8Array(buf), dv = new DataView(buf), dec = new TextDecoder();
   let p = 0;
   const line = () => { const s = p; while (p < b.length && b[p] !== 10) p++; return dec.decode(b.subarray(s, p++)).trim(); };
-  const COUNT = {1:2, 2:3, 4:4, 8:3, 9:6, 11:10, 15:1}, DIM = {1:1, 8:1, 2:2, 9:2, 4:3, 11:3};
   let binary = false, xyz = null; const names = {}, ids = new Map(), groups = {};
-  const group = k => groups[k] ??= {n: COUNT[k], nodes: [], tags: []};
+  const group = k => groups[k] ??= {n: KINDS[k].n, nodes: [], tags: []};
   while (p < b.length) {
     const s = line();
     if (s === "$MeshFormat") {
@@ -99,7 +114,7 @@ function parseMsh(buf) {
       for (let i = 0; i < n;) {
         if (binary) {
           const kind = dv.getInt32(p, true), many = dv.getInt32(p+4, true), tags = dv.getInt32(p+8, true); p += 12;
-          if (!COUNT[kind]) throw Error(`Elements of type ${kind} are not supported`);
+          if (!KINDS[kind]) throw Error(`Elements of type ${kind} are not supported`);
           const g = group(kind);
           for (let e = 0; e < many; e++) {
             g.tags.push(tags ? dv.getInt32(p+4, true) : 0); p += 4 + 4*tags;
@@ -107,7 +122,7 @@ function parseMsh(buf) {
           }
           i += many;
         } else {
-          const t = line().split(/\s+/).map(Number), g = COUNT[t[1]] && group(t[1]); i++;
+          const t = line().split(/\s+/).map(Number), g = KINDS[t[1]] && group(t[1]); i++;
           if (!g) throw Error(`Elements of type ${t[1]} are not supported`);
           g.tags.push(t[2] ? t[3] : 0);
           for (let k = 0; k < g.n; k++) g.nodes.push(ids.get(t[3 + t[2] + k]));
@@ -115,34 +130,44 @@ function parseMsh(buf) {
       }
     }
   }
-  const pick = d => { const k = Object.keys(groups).filter(k => DIM[k] === d);
-    if (k.length > 1) throw Error("Meshes of mixed order are not supported");
-    const g = groups[k[0]]; return g ? {n: g.n, nodes: Uint32Array.from(g.nodes), tags: Int32Array.from(g.tags)} : {n: 0, nodes: new Uint32Array(), tags: new Int32Array()}; };
-  const vol = pick(3).tags.length > 0, cells = pick(vol ? 3 : 2), sides = pick(vol ? 2 : 1);
-  if (!xyz || !cells.tags.length) throw Error("No triangles or tetrahedra in this file");
+  // All elements of one dimension, of any types: element e has the nodes from start[e] to start[e+1]
+  const pick = d => {
+    const list = Object.keys(groups).filter(k => KINDS[k].dim === d).map(k => [+k, groups[k]]), n = list.reduce((s, [, g]) => s + g.tags.length, 0);
+    const out = {kind: new Uint8Array(n), start: new Uint32Array(n + 1), tags: new Int32Array(n), nodes: new Uint32Array(list.reduce((s, [, g]) => s + g.nodes.length, 0))};
+    let e = 0, p = 0;
+    for (const [k, g] of list) { out.nodes.set(g.nodes, p); out.tags.set(g.tags, e); out.kind.fill(k, e, e + g.tags.length); for (let i = 0; i < g.tags.length; i++) { p += g.n; out.start[++e] = p; } }
+    return out;
+  };
+  const vol = Object.keys(groups).some(k => KINDS[k].dim === 3), cells = pick(vol ? 3 : 2), sides = pick(vol ? 2 : 1);
+  if (!xyz || !cells.tags.length) throw Error("No elements in two or three dimensions in this file");
   return {x: xyz, names, dim: vol ? 3 : 2, cells, sides};
 }
 
 // ---------- everything the views need: extent, quality, neighbors
 const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
-const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2], len = a => Math.hypot(...a);
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2], len = a => Math.sqrt(dot(a, a));
 function prepare(m) {
   const {x, cells, sides} = m, at = i => [x[3*i], x[3*i+1], x[3*i+2]];
   const lo = [1/0,1/0,1/0], hi = [-1/0,-1/0,-1/0];
   for (let i = 0; i < x.length; i++) { const k = i % 3; if (x[i] < lo[k]) lo[k] = x[i]; if (x[i] > hi[k]) hi[k] = x[i]; }
   m.lo = lo; m.hi = hi; m.mid = lo.map((l, k) => (l + hi[k]) / 2);
   m.flatZ = m.dim === 2 && hi[2] - lo[2] < 1e-9 * Math.max(hi[0]-lo[0], hi[1]-lo[1]);
-  const n = cells.tags.length, corners = m.dim + 1;
-  m.q = new Float32Array(n); m.c = new Float64Array(3*n);
+  const n = cells.tags.length;
+  m.q = new Float32Array(n); m.c = new Float64Array(3*n); m.shapes = new Map();
   for (let e = 0; e < n; e++) {
-    const v = Array.from({length: corners}, (_, i) => at(cells.nodes[e*cells.n+i]));
-    for (let k = 0; k < 3; k++) { let s = 0; for (const p of v) s += p[k]; m.c[3*e+k] = s / corners; }
-    const d = v.slice(1).map(p => p.map((t, k) => t - v[0][k]));
-    if (m.dim === 2) {                                                          // 2 r/R
-      const a = len(d[0]), b = len(d[1]), c = Math.hypot(...d[0].map((t, k) => t - d[1][k])), area = len(cross(d[0], d[1])) / 2;
+    const K = KINDS[cells.kind[e]], v = Array.from({length: K.corners}, (_, i) => at(cells.nodes[cells.start[e] + i]));
+    m.shapes.set(K.id, (m.shapes.get(K.id) || 0) + 1);
+    for (let k = 0; k < 3; k++) { let s = 0; for (const p of v) s += p[k]; m.c[3*e+k] = s / K.corners; }
+    const to = (a, b) => [v[b][0] - v[a][0], v[b][1] - v[a][1], v[b][2] - v[a][2]];
+    if (K.frames) {                                                             // smallest scaled Jacobian of the corners
+      const up = K.dim === 2 && cross(to(0, 2), to(1, 3)); let q = 1;
+      for (const [o, a, b, c] of K.frames) { const x = to(o, a), y = to(o, b), z = up || to(o, c); q = Math.min(q, dot(cross(x, y), z) / (len(x) * len(y) * len(z)) / K.ideal); }
+      m.q[e] = Math.max(q, 0) || 0;
+    } else if (K.id === "tri") {                                                // 2 r/R
+      const d = [to(0, 1), to(0, 2)], a = len(d[0]), b = len(d[1]), c = len(to(1, 2)), area = len(cross(d[0], d[1])) / 2;
       m.q[e] = 16 * area * area / ((a + b + c) * a * b * c) || 0;
     } else {                                                                    // 3 r/R
-      const bc = cross(d[1], d[2]), ca = cross(d[2], d[0]), ab = cross(d[0], d[1]), det = Math.abs(dot(d[0], bc));
+      const d = [to(0, 1), to(0, 2), to(0, 3)], bc = cross(d[1], d[2]), ca = cross(d[2], d[0]), ab = cross(d[0], d[1]), det = Math.abs(dot(d[0], bc));
       const area = (len(bc) + len(ca) + len(ab) + len(bc.map((t, k) => t + ca[k] + ab[k]))) / 2;
       const A = dot(d[0],d[0]), B = dot(d[1],d[1]), C = dot(d[2],d[2]);
       const R = len(bc.map((t, k) => A*t + B*ca[k] + C*ab[k])) / (2 * det);
@@ -150,22 +175,24 @@ function prepare(m) {
     }
   }
   if (m.dim === 3) {
-    // Faces by their corners, in a table with open addressing
-    let size = 1024; while (size < 6 * n) size *= 2;
-    const slot = new Int32Array(size).fill(-1), other = m.next = new Int32Array(4*n).fill(-1), F = cells.nodes, w = cells.n;
-    const key = [0,0,0], t = [0,0,0];
-    const sort = (o, a, b, c) => { o[0] = Math.min(a,b,c); o[2] = Math.max(a,b,c); o[1] = a + b + c - o[0] - o[2]; };
-    const get = f => { const e = f >> 2, q = FACES[f & 3]; sort(t, F[e*w+q[0]], F[e*w+q[1]], F[e*w+q[2]]); return t; };
-    const find = () => { let h = (Math.imul(key[0], 73856093) ^ Math.imul(key[1], 19349663) ^ Math.imul(key[2], 83492791)); h = (h ^ (h >>> 15)) & (size - 1);
-      for (;; h = (h + 1) & (size - 1)) { const f = slot[h]; if (f < 0) return h; get(f); if (t[0] === key[0] && t[1] === key[1] && t[2] === key[2]) return h; } };
-    for (let f = 0; f < 4*n; f++) {
-      const e = f >> 2, q = FACES[f & 3]; sort(key, F[e*w+q[0]], F[e*w+q[1]], F[e*w+q[2]]);
-      const h = find(); if (slot[h] < 0) slot[h] = f; else { other[f] = slot[h]; other[slot[h]] = f; }
-    }
+    // Faces of element e have the numbers from first[e] on. Equal ones are found by their corners, in a table with open addressing.
+    const first = m.first = new Uint32Array(n + 1); for (let e = 0; e < n; e++) first[e+1] = first[e] + KINDS[cells.kind[e]].faces.length;
+    const count = first[n], owner = m.owner = new Uint32Array(count), other = m.next = new Int32Array(count).fill(-1);
+    for (let e = 0; e < n; e++) owner.fill(e, first[e], first[e+1]);
+    let size = 1024; while (size < 1.5 * count) size *= 2;
+    const slot = new Int32Array(size).fill(-1), key = [0,0,0,0], t = [0,0,0,0];
+    const sort = (o, nodes, p, f) => {                                          // -1 at the end for triangles
+      const l = f.length; for (let i = 0; i < l; i++) { const v = nodes[p + f[i]]; let j = i; while (j && o[j-1] > v) { o[j] = o[j-1]; j--; } o[j] = v; }
+      if (l === 3) o[3] = -1;
+    };
+    const get = (o, f) => { const e = owner[f]; sort(o, cells.nodes, cells.start[e], KINDS[cells.kind[e]].faces[f - first[e]]); };
+    const find = () => { let h = (Math.imul(key[0], 73856093) ^ Math.imul(key[1], 19349663) ^ Math.imul(key[2], 83492791)); h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h = (h ^ (h >>> 13)) & (size - 1);
+      for (;; h = (h + 1) & (size - 1)) { const f = slot[h]; if (f < 0) return h; get(t, f); if (t[0] === key[0] && t[1] === key[1] && t[2] === key[2] && t[3] === key[3]) return h; } };
+    for (let f = 0; f < count; f++) { get(key, f); const h = find(); if (slot[h] < 0) slot[h] = f; else { other[f] = slot[h]; other[slot[h]] = f; } }
     // The element at each side, and which faces are sides
-    m.sideFace = new Int32Array(sides.tags.length).fill(-1); m.isSide = new Uint8Array(4*n);
+    m.sideFace = new Int32Array(sides.tags.length).fill(-1); m.isSide = new Uint8Array(count);
     for (let s = 0; s < sides.tags.length; s++) {
-      sort(key, sides.nodes[s*sides.n], sides.nodes[s*sides.n+1], sides.nodes[s*sides.n+2]);
+      sort(key, sides.nodes, sides.start[s], KINDS[sides.kind[s]].corners === 3 ? [0,1,2] : [0,1,2,3]);
       const f = slot[find()]; m.sideFace[s] = f;
       if (f >= 0) { m.isSide[f] = 1; if (other[f] >= 0) m.isSide[other[f]] = 1; }
     }
@@ -185,12 +212,25 @@ const pack = c => c[0] | c[1] << 8 | c[2] << 16;
 const ramp = q => { const t = Math.min(Math.max(q, 0), 1) * (RAMP.length - 1), i = Math.min(Math.floor(t), RAMP.length - 2); return pack(RAMP[i].map((a, k) => Math.round(a + (t - i) * (RAMP[i+1][k] - a)))); };
 let m = null, view = {two: false, axis: 2, cut: false, side: 1}, hidden = new Set(), color = {}, tris, lines;
 
-function face(o, v, c, parts) {                                                 // v: 3 or 6 nodes. Bit i of the mask hides the edge opposite to corner i.
+function face(o, v, c, parts) {                                                 // Nodes of a triangle or quadrilateral. Bit i of the mask hides the edge opposite to corner i.
   const {x, mid} = m, put = (p, c) => o.add(p[0], p[1], p[2], c), node = i => [x[3*v[i]] - mid[0], x[3*v[i]+1] - mid[1], x[3*v[i]+2] - mid[2]];
   if (v.length === 3) { for (let i = 0; i < 3; i++) put(node(i), c); return; }
+  const mix = (q, w) => [0,1,2].map(k => w.reduce((s, w, l) => s + w * q[l][k], 0));
+  if (v.length !== 6) {
+    const curved = v.length > 4, N = curved ? parts : 1, q = (curved ? [0,1,2,3,4,5,6,7] : [0,1,2,3]).map(node), hide = (...e) => c | (e[0] ? 1 : 0) << 24 | (e[1] ? 2 : 0) << 24 | (e[2] ? 4 : 0) << 24;
+    const at = (i, j) => {
+      if (!curved) return q[j ? 3 - i : i];
+      const r = 2*i/N - 1, s = 2*j/N - 1;
+      return mix(q, [[-1,-1],[1,-1],[1,1],[-1,1]].map(([a, b]) => (1+a*r)*(1+b*s)*(a*r+b*s-1)/4).concat((1-r*r)*(1-s)/2, (1+r)*(1-s*s)/2, (1-r*r)*(1+s)/2, (1-r)*(1-s*s)/2));
+    };
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+      const p = [at(i, j), at(i+1, j), at(i+1, j+1), at(i, j+1)], a = hide(i + 1 < N, true, j > 0), b = hide(j + 1 < N, i > 0, true);
+      put(p[0], a); put(p[1], a); put(p[2], a); put(p[0], b); put(p[2], b); put(p[3], b);
+    }
+    return;
+  }
   const q = [0,1,2,3,4,5].map(node), N = parts;
-  const at = (i, j) => { const b = i/N, d = j/N, a = 1-b-d, w = [a*(2*a-1), b*(2*b-1), d*(2*d-1), 4*a*b, 4*b*d, 4*d*a];
-    return [0,1,2].map(k => w.reduce((s, w, l) => s + w * q[l][k], 0)); };
+  const at = (i, j) => { const b = i/N, d = j/N, a = 1-b-d; return mix(q, [a*(2*a-1), b*(2*b-1), d*(2*d-1), 4*a*b, 4*b*d, 4*d*a]); };
   for (let i = 0; i < N; i++) for (let j = 0; i + j < N; j++) {
     const k = c | ((i + j + 1 < N ? 1 : 0) | (i ? 2 : 0) | (j ? 4 : 0)) << 24;
     put(at(i, j), k); put(at(i+1, j), k); put(at(i, j+1), k);
@@ -201,59 +241,61 @@ function face(o, v, c, parts) {                                                 
 function build() {
   if (!m) return;
   const {x, cells, sides, mid, dim} = m, a = view.axis, o = tris = new Out(), l = lines = new Out();
-  const t = +$("pos").value, at = m.lo[a] + t * (m.hi[a] - m.lo[a]), maxq = +$("maxq").value, byQ = $("color").value === "quality";
-  const cell = e => byQ ? ramp(m.q[e]) : color["c" + cells.tags[e]];
-  const shown = e => !hidden.has("c" + cells.tags[e]) && (maxq >= 1 || m.q[e] < maxq);
+  const t = +$("pos").value, at = m.lo[a] + t * (m.hi[a] - m.lo[a]), maxq = +$("maxq").value, by = $("color").value, own = by !== "attr";
+  const list = (g, e) => g.nodes.subarray(g.start[e], g.start[e+1]), shape = e => KINDS[cells.kind[e]].id;
+  const cell = e => by === "quality" ? ramp(m.q[e]) : by === "shape" ? color["k" + shape(e)] : color["c" + cells.tags[e]];
+  const shown = e => !hidden.has("c" + cells.tags[e]) && !hidden.has("k" + shape(e)) && (maxq >= 1 || m.q[e] < maxq);
   let count = 0;
   $("posv").textContent = view.two || view.cut ? +at.toPrecision(4) : "";
   $("maxqv").textContent = maxq >= 1 ? "all" : maxq.toFixed(2);
   if (dim === 2) {
     const parts = cells.tags.length < 5e4 ? 4 : 2;
-    for (let e = 0; e < cells.tags.length; e++) if (shown(e)) { count++; face(o, cells.nodes.subarray(e*cells.n, (e+1)*cells.n), cell(e), parts); }
+    for (let e = 0; e < cells.tags.length; e++) if (shown(e)) { count++; face(o, list(cells, e), cell(e), parts); }
     for (let s = 0; s < sides.tags.length; s++) {
       if (hidden.has("s" + sides.tags[s])) continue;
-      const q = [...sides.nodes.subarray(s*sides.n, (s+1)*sides.n)].map(v => [0,1,2].map(k => x[3*v+k] - mid[k])), N = sides.n === 3 ? 8 : 1, c = color["s" + sides.tags[s]];
+      const q = [...list(sides, s)].map(v => [0,1,2].map(k => x[3*v+k] - mid[k])), N = q.length === 3 ? 8 : 1, c = color["s" + sides.tags[s]];
       const p = i => { const t = i/N; return N === 1 ? q[i] : [0,1,2].map(k => q[0][k]*(1-t)*(1-2*t) + q[1][k]*t*(2*t-1) + q[2][k]*4*t*(1-t)); };
       for (let i = 0; i < N; i++) { l.add(...p(i), c); l.add(...p(i+1), c); }
     }
   } else if (view.two) {                                                        // the true section with a plane
     const cutEdge = (i, j) => { const u = x[3*i+a] - at, v = x[3*j+a] - at, s = u / (u - v); return [0,1,2].map(k => x[3*i+k] + s * (x[3*j+k] - x[3*i+k]) - mid[k]); };
     const above = i => x[3*i+a] >= at;
+    const b = (a + 1) % 3, d = (a + 2) % 3;
     for (let e = 0; e < cells.tags.length; e++) {
-      const v = cells.nodes.subarray(e*cells.n, e*cells.n+4), up = [], down = [];
-      for (const i of v) (above(i) ? up : down).push(i);
-      if (!up.length || !down.length || !shown(e)) continue;
+      const K = KINDS[cells.kind[e]], v = cells.start[e]; let up = 0;
+      for (let i = 0; i < K.corners; i++) if (above(cells.nodes[v+i])) up++;
+      if (!up || up === K.corners || !shown(e)) continue;
       count++;
-      const c = cell(e), one = up.length === 1 ? up : down, rest = one === up ? down : up;
-      if (one.length === 1) for (const j of rest) o.add(...cutEdge(one[0], j), c);
-      else { const p = [[0,0],[0,1],[1,1],[1,0]].map(([i, j]) => cutEdge(up[i], down[j]));
-        for (const i of [0,1,2]) o.add(...p[i], c | 2 << 24);
-        for (const i of [0,2,3]) o.add(...p[i], c | 4 << 24); }
+      // The section of a convex element is a convex polygon: put its corners in order by angle
+      const p = [], c = cell(e);
+      for (const [i, j] of K.edges) { const r = cells.nodes[v+i], s = cells.nodes[v+j]; if (above(r) !== above(s)) p.push(cutEdge(r, s)); }
+      const y = p.reduce((s, q) => s + q[b], 0) / p.length, z = p.reduce((s, q) => s + q[d], 0) / p.length;
+      p.sort((q, r) => Math.atan2(q[d] - z, q[b] - y) - Math.atan2(r[d] - z, r[b] - y));
+      for (let i = 1; i + 1 < p.length; i++) { const k = c | ((i + 2 < p.length ? 2 : 0) | (i > 1 ? 4 : 0)) << 24; o.add(...p[0], k); o.add(...p[i], k); o.add(...p[i+1], k); }
     }
     for (let s = 0; s < sides.tags.length; s++) {
       if (hidden.has("s" + sides.tags[s])) continue;
-      const v = sides.nodes.subarray(s*sides.n, s*sides.n+3), p = [];
-      for (let i = 0; i < 3; i++) { const j = (i+1) % 3; if (above(v[i]) !== above(v[j])) p.push(cutEdge(v[i], v[j])); }
-      if (p.length === 2) for (const q of p) l.add(...q, color["s" + sides.tags[s]]);
+      const v = list(sides, s), n = KINDS[sides.kind[s]].corners, p = [];
+      for (let i = 0; i < n; i++) { const j = (i+1) % n; if (above(v[i]) !== above(v[j])) p.push(cutEdge(v[i], v[j])); }
+      for (let i = 0; i + 1 < p.length; i += 2) for (const q of [p[i], p[i+1]]) l.add(...q, color["s" + sides.tags[s]]);
     }
   } else {                                                                      // whole elements on one side of the plane
     const keep = new Uint8Array(cells.tags.length);
     for (let e = 0; e < keep.length; e++) if (shown(e) && (!view.cut || (m.c[3*e+a] - at) * view.side <= 0)) { keep[e] = 1; count++; }
-    const w = cells.n, parts = 2;
-    const nodes = f => { const e = f >> 2; return (w === 10 ? FACE6 : FACES)[f & 3].map(i => cells.nodes[e*w+i]); };
+    const nodes = f => { const e = m.owner[f], v = cells.start[e]; return KINDS[cells.kind[e]].nodes[f - m.first[e]].map(i => cells.nodes[v+i]); };
+    const kept = f => f >= 0 && keep[m.owner[f]] === 1;
     for (let s = 0; s < sides.tags.length; s++) {
       if (hidden.has("s" + sides.tags[s])) continue;
-      const f = m.sideFace[s], g = f < 0 ? -1 : m.next[f], e = f >= 0 && keep[f >> 2] ? f >> 2 : g >= 0 && keep[g >> 2] ? g >> 2 : -1;
-      if (e >= 0) face(o, sides.nodes.subarray(s*sides.n, (s+1)*sides.n), byQ ? ramp(m.q[e]) : color["s" + sides.tags[s]], sides.tags.length < 5e4 ? 4 : 2);
+      const f = m.sideFace[s], g = f < 0 ? -1 : m.next[f], e = kept(f) ? m.owner[f] : kept(g) ? m.owner[g] : -1;
+      if (e >= 0) face(o, list(sides, s), own ? cell(e) : color["s" + sides.tags[s]], sides.tags.length < 5e4 ? 4 : 2);
     }
     for (let f = 0; f < m.next.length; f++) {
-      if (!keep[f >> 2] || m.isSide[f]) continue;
-      const g = m.next[f]; if (g < 0 || !keep[g >> 2]) face(o, nodes(f), cell(f >> 2), parts);
+      if (kept(f) && !m.isSide[f] && !kept(m.next[f])) face(o, nodes(f), cell(m.owner[f]), 2);
     }
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, triBuf); gl.bufferData(gl.ARRAY_BUFFER, o.f.subarray(0, 4*o.n), gl.STATIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf); gl.bufferData(gl.ARRAY_BUFFER, l.f.subarray(0, 4*l.n), gl.STATIC_DRAW);
-  $("info").textContent = `${count.toLocaleString("en")} of ${cells.tags.length.toLocaleString("en")} ${dim === 3 ? "tetrahedra" : "triangles"} ${view.two && dim === 3 ? `cut by ${"XYZ"[a]} = ${+at.toPrecision(4)}` : "shown"}`
+  $("info").textContent = `${count.toLocaleString("en")} of ${cells.tags.length.toLocaleString("en")} ${m.shapes.size === 1 ? SHAPES[[...m.shapes.keys()][0]].name.toLowerCase() : "elements"} ${view.two && dim === 3 ? `cut by ${"XYZ"[a]} = ${+at.toPrecision(4)}` : "shown"}`
     + ` · ${view.two ? "drag to pan" : "drag to turn, right-drag to pan"}, wheel to zoom`;
   draw();
 }
@@ -346,17 +388,21 @@ function sync() {
 function show(buf) {
   m = prepare(parseMsh(buf)); color = {}; hidden = new Set();
   const list = $("attrs"); list.textContent = ""; let i = 0;
+  const add = (k, c, text, count) => {
+    color[k] = pack(rgb(c));
+    const l = document.createElement("label"), box = document.createElement("input"), s = document.createElement("span"), name = document.createElement("span"), n = document.createElement("span");
+    box.type = "checkbox"; box.checked = true; box.onchange = () => { box.checked ? hidden.delete(k) : hidden.add(k); rebuild(); };
+    s.className = "swatch"; s.style.background = c; name.style.flex = 1; name.textContent = text; n.className = "num"; n.textContent = count.toLocaleString("en");
+    l.append(box, s, name, n); list.append(l);
+  };
+  const head = t => list.insertAdjacentHTML("beforeend", `<div class="head">${t}</div>`);
   for (const [p, g, d, title] of [["c", m.cells, m.dim, m.dim === 3 ? "Regions" : "Areas"], ["s", m.sides, m.dim - 1, m.dim === 3 ? "Surfaces" : "Lines"]]) {
     const count = new Map(); for (const t of g.tags) count.set(t, (count.get(t) || 0) + 1);
-    if (count.size) list.insertAdjacentHTML("beforeend", `<div class="head">${title}</div>`);
-    for (const t of [...count.keys()].sort((a, b) => a - b)) {
-      const c = PALETTE[i++ % PALETTE.length], k = p + t; color[k] = pack(rgb(c));
-      const l = document.createElement("label"), box = document.createElement("input"), s = document.createElement("span"), name = document.createElement("span"), n = document.createElement("span");
-      box.type = "checkbox"; box.checked = true; box.onchange = () => { box.checked ? hidden.delete(k) : hidden.add(k); rebuild(); };
-      s.className = "swatch"; s.style.background = c; name.className = "grow"; name.style.flex = 1; name.textContent = `${t}  ${m.names[d + ":" + t] || ""}`; n.className = "num"; n.textContent = count.get(t).toLocaleString("en");
-      l.append(box, s, name, n); list.append(l);
-    }
+    if (count.size) head(title);
+    for (const t of [...count.keys()].sort((a, b) => a - b)) add(p + t, PALETTE[i++ % PALETTE.length], `${t}  ${m.names[d + ":" + t] || ""}`, count.get(t));
   }
+  head("Element types");
+  for (const [k, count] of m.shapes) add("k" + k, SHAPES[k].color, SHAPES[k].name, count);
   $("controls").hidden = false; $("maxq").value = 1;
   if (m.flatZ) view.two = true; else if (show.flat) view.two = false;
   show.flat = m.flatZ; sync(); fit(); build();
@@ -375,18 +421,27 @@ async function run() {
   } catch (e) { if (me === turn) say(e.message, true); }
   if (me === turn) $("mesh").disabled = false;
 }
+function showFile(buf, file) {                                                  // a finished mesh
+  $("text").value = ""; $("mesh").disabled = true; show(buf);
+  let least = 1, sum = 0; for (const q of m.q) { least = Math.min(least, q); sum += q; }
+  say(`${file}\n${(m.x.length / 3).toLocaleString("en")} nodes\n${[...m.shapes].map(([k, n]) => `${n.toLocaleString("en")} ${SHAPES[k].name.toLowerCase()}`).join("\n")}\nQuality: smallest ${least.toFixed(3)}, mean ${(sum / m.q.length).toFixed(3)}`);
+}
 async function load(path, data) {
   const me = ++turn; say("Loading…");
-  try { const t = (await (await api(path, data)).json()).text; if (me !== turn) return; $("text").value = t; await run(); } catch (e) { if (me === turn) say(e.message, true); }
+  try {
+    const r = await api(path, data), finished = path === "model" && data.name.endsWith(".msh"), got = finished ? await r.arrayBuffer() : (await r.json()).text;
+    if (me !== turn) return;
+    if (finished) showFile(got, data.name); else { $("text").value = got; await run(); }
+  } catch (e) { if (me === turn) say(e.message, true); }
 }
 async function openFile(f) {
   const kind = f.name.split(".").pop().toLowerCase(); $("models").value = ""; name = null;
-  if (kind === "msh") { turn++; $("mesh").disabled = false; try { show(await f.arrayBuffer()); $("text").value = ""; say(f.name); } catch (e) { say(e.message, true); } }
+  if (kind === "msh") { turn++; try { showFile(await f.arrayBuffer(), f.name); } catch (e) { say(e.message, true); } }
   else if (kind === "step" || kind === "stp") load("step", {name: f.name, text: await f.text()});
   else if (kind === "json") { $("text").value = await f.text(); run(); }
   else say("Only .json, .step and .msh files can be opened", true);
 }
-$("mesh").onclick = run;
+$("mesh").onclick = run; $("text").oninput = () => { $("mesh").disabled = !$("text").value.trim(); };
 $("text").onkeydown = e => { if (e.key === "Enter" && e.ctrlKey && !$("mesh").disabled) run(); };
 $("models").onchange = e => { name = e.target.value; load("model", {name}); };
 $("open").onclick = () => $("file").click();
@@ -404,7 +459,7 @@ addEventListener("drop", e => { e.preventDefault(); depth = 0; document.body.cla
 
 sync();
 api("models").then(r => r.json()).then(list => {
-  for (const g of ["2D", "3D", "STEP parts"]) {
+  for (const g of ["2D", "3D, tetrahedra", "3D, other elements", "STEP parts"]) {
     const o = document.createElement("optgroup"); o.label = g;
     for (const [n, kind] of list) if (kind === g) o.append(new Option(n, n));
     if (o.children.length) $("models").append(o);
