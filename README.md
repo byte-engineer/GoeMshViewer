@@ -25,6 +25,12 @@ Without GeoMsh, you can still open finished `.msh` files.
 | `--exe FILE` | the `geomsh.exe` to use |
 | `--no-open` | do not open the browser |
 
+## Examples
+
+The list has 2D models, 3D models and STEP parts. Three 2D models are in `examples` here: a microstrip line, a waveguide with
+a dielectric slab, and a shielded pair of wires. The others come from the GeoMsh folder. 2D models and STEP parts need a
+version of GeoMsh that supports them.
+
 ## Use
 
 - **Open** a model (`.json`), a CAD part (`.step`) or a mesh (`.msh`, Gmsh's format 2.2), or drop it on the page.

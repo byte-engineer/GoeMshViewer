@@ -1,0 +1,13 @@
+// The cross section of a rectangular waveguide (WR-90, in mm) with a slab of dielectric in the middle
+{
+  "Dimension": 2,
+  "Size": {"Max": 1.0, "Growth": 0.3},
+  "Solids": [
+    {"Name": "air", "Attribute": 1, "Rectangle": {"Min": [0, 0], "Max": [22.86, 10.16]}},
+    {"Name": "slab", "Attribute": 2, "Size": 0.5, "Rectangle": {"Min": [9.43, 0], "Max": [13.43, 10.16]}}
+  ],
+  "Boundaries": [
+    {"Attribute": 1, "Name": "walls", "Solid": "air", "With": "Outside"},
+    {"Attribute": 1, "Name": "walls", "Solid": "slab", "With": "Outside"}
+  ]
+}

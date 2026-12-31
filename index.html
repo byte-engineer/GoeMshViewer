@@ -404,8 +404,12 @@ addEventListener("drop", e => { e.preventDefault(); depth = 0; document.body.cla
 
 sync();
 api("models").then(r => r.json()).then(list => {
-  for (const n of list) $("models").add(new Option(n, n));
-  if (list.length) { name = $("models").value = list.includes("chip.json") ? "chip.json" : list[0]; load("model", {name}); }
+  for (const g of ["2D", "3D", "STEP parts"]) {
+    const o = document.createElement("optgroup"); o.label = g;
+    for (const [n, kind] of list) if (kind === g) o.append(new Option(n, n));
+    if (o.children.length) $("models").append(o);
+  }
+  if (list.length) { name = $("models").value = list.some(l => l[0] === "chip.json") ? "chip.json" : list[0][0]; load("model", {name}); }
 }).catch(e => say(e.message, true));
 </script>
 </body>

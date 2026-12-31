@@ -1,0 +1,18 @@
+// Two insulated wires in a round shield, in mm, with curved sides
+{
+  "Dimension": 2,
+  "Order": 2,
+  "Size": {"Max": 0.3, "Growth": 0.3, "Curvature": 32},
+  "Solids": [
+    {"Name": "filling", "Attribute": 1, "Circle": {"Center": [0, 0], "Radius": 3}},
+    {"Name": "insulation_a", "Attribute": 2, "Circle": {"Center": [-1.2, 0], "Radius": 1}},
+    {"Name": "insulation_b", "Attribute": 3, "Circle": {"Center": [1.2, 0], "Radius": 1}},
+    {"Name": "wire_a", "Attribute": 0, "Circle": {"Center": [-1.2, 0], "Radius": 0.5}},
+    {"Name": "wire_b", "Attribute": 0, "Circle": {"Center": [1.2, 0], "Radius": 0.5}}
+  ],
+  "Boundaries": [
+    {"Attribute": 1, "Name": "shield", "Solid": "filling", "With": "Outside"},
+    {"Attribute": 2, "Name": "wire_a", "Solid": "wire_a"},
+    {"Attribute": 3, "Name": "wire_b", "Solid": "wire_b"}
+  ]
+}

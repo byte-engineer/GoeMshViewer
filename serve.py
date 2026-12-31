@@ -5,7 +5,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GEOMSH = HERE.parent / "GeoMsh"
-FOLDERS = [GEOMSH / "examples", GEOMSH / "tests" / "parts"]
+FOLDERS = [HERE / "examples", GEOMSH / "examples", GEOMSH / "tests" / "parts"]
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int, default=8123)
@@ -33,6 +33,12 @@ def exe():
 
 def models():
     return {f.name: f for d in FOLDERS if d.exists() for f in sorted(d.iterdir()) if f.suffix in (".json", ".step")}
+
+
+def group(path):
+    if path.suffix == ".step":
+        return "STEP parts"
+    return "2D" if re.search(r'"Dimension"\s*:\s*2\b', path.read_text(encoding="utf-8")) else "3D"
 
 
 def step_model(path):
@@ -98,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/":
                 self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif route == "/api/models":
-                self.reply(200, list(models()))
+                self.reply(200, [[name, group(f)] for name, f in models().items()])
             elif route == "/api/model" and data:
                 f = models()[data["name"]]
                 self.reply(200, {"text": step_model(f) if f.suffix == ".step" else f.read_text(encoding="utf-8")})

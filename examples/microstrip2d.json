@@ -1,0 +1,15 @@
+// A microstrip line in a shielding box, in mm. The strip is a hole in the mesh, and the mesh is fine around it.
+{
+  "Dimension": 2,
+  "Size": {"Max": 0.6, "Growth": 0.25},
+  "Solids": [
+    {"Name": "air", "Attribute": 1, "Rectangle": {"Min": [-6, 0], "Max": [6, 6]}},
+    {"Name": "substrate", "Attribute": 2, "Rectangle": {"Min": [-6, 0], "Max": [6, 1]}},
+    {"Name": "strip", "Attribute": 0, "SurfaceSize": 0.06, "Rectangle": {"Min": [-1, 1], "Max": [1, 1.1]}}
+  ],
+  "Boundaries": [
+    {"Attribute": 2, "Name": "strip", "Solid": "strip"},
+    {"Attribute": 1, "Name": "ground", "Solid": "air", "With": "Outside"},
+    {"Attribute": 1, "Name": "ground", "Solid": "substrate", "With": "Outside"}
+  ]
+}
