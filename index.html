@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>GeoMsh Viewer</title>
+<style>
+  :root { color-scheme: dark; --bg: #14171c; --panel: #1c2027; --line: #323843; --text: #dde2ea; --dim: #949dab; --accent: #6cb2f5 }
+  * { box-sizing: border-box }
+  body { margin: 0; height: 100vh; display: flex; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", system-ui, sans-serif }
+  aside { width: 330px; flex: none; background: var(--panel); border-right: 1px solid var(--line); padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px }
+  main { flex: 1; position: relative; min-width: 0 }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
+  canvas:active { cursor: grabbing }
+  h1 { font-size: 15px; margin: 0 }
+  button, select, textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 5px 9px }
+  button { cursor: pointer } button:hover { border-color: var(--accent) } button:disabled { opacity: .5; cursor: default }
+  button.on { background: var(--accent); border-color: var(--accent); color: #0b1118; font-weight: 600 }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+  aside > * { flex-shrink: 0 }
+  textarea { width: 100%; height: 210px; resize: vertical; font: 12px/1.45 Consolas, monospace; white-space: pre; tab-size: 2 }
+  .row { display: flex; gap: 6px; align-items: center } .row > .grow { flex: 1; min-width: 0 }
+  label { display: flex; gap: 7px; align-items: center }
+  input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent) } input[type=checkbox] { accent-color: var(--accent); margin: 0 }
+  .num { width: 58px; text-align: right; font-variant-numeric: tabular-nums; color: var(--dim) }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none }
+  .head { color: var(--dim); margin: 6px 0 3px }
+  pre { margin: 0; font: 11.5px/1.45 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim) }
+  pre.error { color: #ff9c8f }
+  #bar { position: absolute; top: 12px; left: 12px; display: flex; gap: 6px }
+  #info { position: absolute; left: 14px; bottom: 10px; color: var(--dim); pointer-events: none }
+  #ramp { height: 10px; border-radius: 3px }
+  .drop main::after { content: "Drop a .json, .step or .msh file"; position: absolute; inset: 12px; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 10px; font-size: 18px; background: #14171ccc }
+  [hidden] { display: none !important }
+</style>
+<body>
+<aside>
+  <h1>GeoMsh Viewer</h1>
+  <div class="row"><select id="models" class="grow" aria-label="Model"></select><button id="open">Open…</button></div>
+  <input type="file" id="file" accept=".json,.step,.stp,.msh" hidden>
+  <textarea id="text" spellcheck="false" aria-label="Model file"></textarea>
+  <button id="mesh" title="Ctrl+Enter">Mesh</button>
+  <pre id="log" role="status"></pre>
+  <div id="controls" hidden>
+    <div class="row"><span>Color</span><select id="color" class="grow"><option value="attr">by attribute</option><option value="quality">by quality</option></select></div>
+    <div id="legend" hidden><div id="ramp" style="margin-top:8px"></div><div class="row"><span class="grow">0 poor</span><span>1 ideal</span></div></div>
+    <label style="margin-top:8px"><input type="checkbox" id="edges" checked> Mesh edges</label>
+    <div id="cutbox">
+      <div class="head">Cut</div>
+      <div class="row"><select id="axis" aria-label="Cut axis"><option value="">off</option><option>X</option><option>Y</option><option>Z</option></select>
+        <input type="range" id="pos" min="0" max="1" step="0.002" value="0.5" aria-label="Cut position"><span class="num" id="posv"></span>
+        <button id="flip" title="Keep the other side">⇄</button></div>
+    </div>
+    <div class="head">Only elements with quality below</div>
+    <div class="row"><input type="range" id="maxq" min="0" max="1" step="0.01" value="1" aria-label="Largest quality"><span class="num" id="maxqv"></span></div>
+    <div id="attrs"></div>
+  </div>
+</aside>
+<main>
+  <canvas id="c"></canvas>
+  <div id="bar"><button id="v3">3D</button><button id="v2">2D</button><button id="fit" title="F">Fit</button></div>
+  <div id="info"></div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const MID = [[0,1],[1,2],[0,2],[0,3],[2,3],[1,3]];            // order of nodes in 10-node tetrahedra
+const FACES = [[1,2,3],[0,3,2],[0,1,3],[0,2,1]];
+const midOf = (a, b) => 4 + MID.findIndex(m => m.includes(a) && m.includes(b));
+const FACE6 = FACES.map(([a,b,c]) => [a, b, c, midOf(a,b), midOf(b,c), midOf(c,a)]);
+const PALETTE = ["#5b9bd5","#f0a04b","#62b87a","#d96a6a","#a98bd8","#c9b458","#4fc0c0","#e08bb8","#9aa5b4","#8fbf4d"];
+const rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+const RAMP = ["#e0524f","#ee9a4a","#e8d95a","#68c480","#3a94c8"].map(rgb);
+$("ramp").style.background = `linear-gradient(90deg, ${RAMP.map(c => `rgb(${c})`)})`;
+
+// ---------- Gmsh 2.2, text or binary
+function parseMsh(buf) {
+  const b = new Uint8Array(buf), dv = new DataView(buf), dec = new TextDecoder();
+  let p = 0;
+  const line = () => { const s = p; while (p < b.length && b[p] !== 10) p++; return dec.decode(b.subarray(s, p++)).trim(); };
+  const COUNT = {1:2, 2:3, 4:4, 8:3, 9:6, 11:10, 15:1}, DIM = {1:1, 8:1, 2:2, 9:2, 4:3, 11:3};
+  let binary = false, xyz = null; const names = {}, ids = new Map(), groups = {};
+  const group = k => groups[k] ??= {n: COUNT[k], nodes: [], tags: []};
+  while (p < b.length) {
+    const s = line();
+    if (s === "$MeshFormat") {
+      const [v, t] = line().split(/\s+/);
+      if (!v.startsWith("2")) throw Error(`This is format ${v} of Gmsh, only 2.2 can be read`);
+      binary = t === "1"; if (binary) p += 5;
+    } else if (s === "$PhysicalNames") {
+      for (let n = +line(); n--;) { const m = line().match(/^(\d+)\s+(\d+)\s+"(.*)"/); if (m) names[m[1] + ":" + m[2]] = m[3]; }
+    } else if (s === "$Nodes") {
+      const n = +line(); xyz = new Float64Array(3 * n);
+      for (let i = 0; i < n; i++) {
+        if (binary) { ids.set(dv.getInt32(p, true), i); for (let k = 0; k < 3; k++) xyz[3*i+k] = dv.getFloat64(p + 4 + 8*k, true); p += 28; }
+        else { const t = line().split(/\s+/); ids.set(+t[0], i); for (let k = 0; k < 3; k++) xyz[3*i+k] = +t[k+1]; }
+      }
+    } else if (s === "$Elements") {
+      const n = +line();
+      for (let i = 0; i < n;) {
+        if (binary) {
+          const kind = dv.getInt32(p, true), many = dv.getInt32(p+4, true), tags = dv.getInt32(p+8, true); p += 12;
+          if (!COUNT[kind]) throw Error(`Elements of type ${kind} are not supported`);
+          const g = group(kind);
+          for (let e = 0; e < many; e++) {
+            g.tags.push(tags ? dv.getInt32(p+4, true) : 0); p += 4 + 4*tags;
+            for (let k = 0; k < g.n; k++, p += 4) g.nodes.push(ids.get(dv.getInt32(p, true)));
+          }
+          i += many;
+        } else {
+          const t = line().split(/\s+/).map(Number), g = COUNT[t[1]] && group(t[1]); i++;
+          if (!g) throw Error(`Elements of type ${t[1]} are not supported`);
+          g.tags.push(t[2] ? t[3] : 0);
+          for (let k = 0; k < g.n; k++) g.nodes.push(ids.get(t[3 + t[2] + k]));
+        }
+      }
+    }
+  }
+  const pick = d => { const k = Object.keys(groups).filter(k => DIM[k] === d);
+    if (k.length > 1) throw Error("Meshes of mixed order are not supported");
+    const g = groups[k[0]]; return g ? {n: g.n, nodes: Uint32Array.from(g.nodes), tags: Int32Array.from(g.tags)} : {n: 0, nodes: new Uint32Array(), tags: new Int32Array()}; };
+  const vol = pick(3).tags.length > 0, cells = pick(vol ? 3 : 2), sides = pick(vol ? 2 : 1);
+  if (!xyz || !cells.tags.length) throw Error("No triangles or tetrahedra in this file");
+  return {x: xyz, names, dim: vol ? 3 : 2, cells, sides};
+}
+
+// ---------- everything the views need: extent, quality, neighbors
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2], len = a => Math.hypot(...a);
+function prepare(m) {
+  const {x, cells, sides} = m, at = i => [x[3*i], x[3*i+1], x[3*i+2]];
+  const lo = [1/0,1/0,1/0], hi = [-1/0,-1/0,-1/0];
+  for (let i = 0; i < x.length; i++) { const k = i % 3; if (x[i] < lo[k]) lo[k] = x[i]; if (x[i] > hi[k]) hi[k] = x[i]; }
+  m.lo = lo; m.hi = hi; m.mid = lo.map((l, k) => (l + hi[k]) / 2);
+  m.flatZ = m.dim === 2 && hi[2] - lo[2] < 1e-9 * Math.max(hi[0]-lo[0], hi[1]-lo[1]);
+  const n = cells.tags.length, corners = m.dim + 1;
+  m.q = new Float32Array(n); m.c = new Float64Array(3*n);
+  for (let e = 0; e < n; e++) {
+    const v = Array.from({length: corners}, (_, i) => at(cells.nodes[e*cells.n+i]));
+    for (let k = 0; k < 3; k++) { let s = 0; for (const p of v) s += p[k]; m.c[3*e+k] = s / corners; }
+    const d = v.slice(1).map(p => p.map((t, k) => t - v[0][k]));
+    if (m.dim === 2) {                                                          // 2 r/R
+      const a = len(d[0]), b = len(d[1]), c = Math.hypot(...d[0].map((t, k) => t - d[1][k])), area = len(cross(d[0], d[1])) / 2;
+      m.q[e] = 16 * area * area / ((a + b + c) * a * b * c) || 0;
+    } else {                                                                    // 3 r/R
+      const bc = cross(d[1], d[2]), ca = cross(d[2], d[0]), ab = cross(d[0], d[1]), det = Math.abs(dot(d[0], bc));
+      const area = (len(bc) + len(ca) + len(ab) + len(bc.map((t, k) => t + ca[k] + ab[k]))) / 2;
+      const A = dot(d[0],d[0]), B = dot(d[1],d[1]), C = dot(d[2],d[2]);
+      const R = len(bc.map((t, k) => A*t + B*ca[k] + C*ab[k])) / (2 * det);
+      m.q[e] = 3 * (det / 2 / area) / R || 0;
+    }
+  }
+  if (m.dim === 3) {
+    // Faces by their corners, in a table with open addressing
+    let size = 1024; while (size < 6 * n) size *= 2;
+    const slot = new Int32Array(size).fill(-1), other = m.next = new Int32Array(4*n).fill(-1), F = cells.nodes, w = cells.n;
+    const key = [0,0,0], t = [0,0,0];
+    const sort = (o, a, b, c) => { o[0] = Math.min(a,b,c); o[2] = Math.max(a,b,c); o[1] = a + b + c - o[0] - o[2]; };
+    const get = f => { const e = f >> 2, q = FACES[f & 3]; sort(t, F[e*w+q[0]], F[e*w+q[1]], F[e*w+q[2]]); return t; };
+    const find = () => { let h = (Math.imul(key[0], 73856093) ^ Math.imul(key[1], 19349663) ^ Math.imul(key[2], 83492791)); h = (h ^ (h >>> 15)) & (size - 1);
+      for (;; h = (h + 1) & (size - 1)) { const f = slot[h]; if (f < 0) return h; get(f); if (t[0] === key[0] && t[1] === key[1] && t[2] === key[2]) return h; } };
+    for (let f = 0; f < 4*n; f++) {
+      const e = f >> 2, q = FACES[f & 3]; sort(key, F[e*w+q[0]], F[e*w+q[1]], F[e*w+q[2]]);
+      const h = find(); if (slot[h] < 0) slot[h] = f; else { other[f] = slot[h]; other[slot[h]] = f; }
+    }
+    // The element at each side, and which faces are sides
+    m.sideFace = new Int32Array(sides.tags.length).fill(-1); m.isSide = new Uint8Array(4*n);
+    for (let s = 0; s < sides.tags.length; s++) {
+      sort(key, sides.nodes[s*sides.n], sides.nodes[s*sides.n+1], sides.nodes[s*sides.n+2]);
+      const f = slot[find()]; m.sideFace[s] = f;
+      if (f >= 0) { m.isSide[f] = 1; if (other[f] >= 0) m.isSide[other[f]] = 1; }
+    }
+  }
+  return m;
+}
+
+// ---------- triangles and lines for the graphics card
+class Out {                                                                     // position, and color with a mask of hidden edges
+  constructor() { this.cap = 1 << 14; this.n = 0; this.buf = new ArrayBuffer(this.cap * 16); this.f = new Float32Array(this.buf); this.u = new Uint32Array(this.buf); }
+  add(x, y, z, c) {
+    if (this.n === this.cap) { const old = this.f; this.cap *= 2; this.buf = new ArrayBuffer(this.cap * 16); this.f = new Float32Array(this.buf); this.u = new Uint32Array(this.buf); this.f.set(old); }
+    const i = 4 * this.n++; this.f[i] = x; this.f[i+1] = y; this.f[i+2] = z; this.u[i+3] = c;
+  }
+}
+const pack = c => c[0] | c[1] << 8 | c[2] << 16;
+const ramp = q => { const t = Math.min(Math.max(q, 0), 1) * (RAMP.length - 1), i = Math.min(Math.floor(t), RAMP.length - 2); return pack(RAMP[i].map((a, k) => Math.round(a + (t - i) * (RAMP[i+1][k] - a)))); };
+let m = null, view = {two: false, axis: 2, cut: false, side: 1}, hidden = new Set(), color = {}, tris, lines;
+
+function face(o, v, c, parts) {                                                 // v: 3 or 6 nodes. Bit i of the mask hides the edge opposite to corner i.
+  const {x, mid} = m, put = (p, c) => o.add(p[0], p[1], p[2], c), node = i => [x[3*v[i]] - mid[0], x[3*v[i]+1] - mid[1], x[3*v[i]+2] - mid[2]];
+  if (v.length === 3) { for (let i = 0; i < 3; i++) put(node(i), c); return; }
+  const q = [0,1,2,3,4,5].map(node), N = parts;
+  const at = (i, j) => { const b = i/N, d = j/N, a = 1-b-d, w = [a*(2*a-1), b*(2*b-1), d*(2*d-1), 4*a*b, 4*b*d, 4*d*a];
+    return [0,1,2].map(k => w.reduce((s, w, l) => s + w * q[l][k], 0)); };
+  for (let i = 0; i < N; i++) for (let j = 0; i + j < N; j++) {
+    const k = c | ((i + j + 1 < N ? 1 : 0) | (i ? 2 : 0) | (j ? 4 : 0)) << 24;
+    put(at(i, j), k); put(at(i+1, j), k); put(at(i, j+1), k);
+    if (i + j + 1 < N) { const k = c | 7 << 24; put(at(i+1, j), k); put(at(i+1, j+1), k); put(at(i, j+1), k); }
+  }
+}
+
+function build() {
+  if (!m) return;
+  const {x, cells, sides, mid, dim} = m, a = view.axis, o = tris = new Out(), l = lines = new Out();
+  const t = +$("pos").value, at = m.lo[a] + t * (m.hi[a] - m.lo[a]), maxq = +$("maxq").value, byQ = $("color").value === "quality";
+  const cell = e => byQ ? ramp(m.q[e]) : color["c" + cells.tags[e]];
+  const shown = e => !hidden.has("c" + cells.tags[e]) && (maxq >= 1 || m.q[e] < maxq);
+  let count = 0;
+  $("posv").textContent = view.two || view.cut ? +at.toPrecision(4) : "";
+  $("maxqv").textContent = maxq >= 1 ? "all" : maxq.toFixed(2);
+  if (dim === 2) {
+    const parts = cells.tags.length < 5e4 ? 4 : 2;
+    for (let e = 0; e < cells.tags.length; e++) if (shown(e)) { count++; face(o, cells.nodes.subarray(e*cells.n, (e+1)*cells.n), cell(e), parts); }
+    for (let s = 0; s < sides.tags.length; s++) {
+      if (hidden.has("s" + sides.tags[s])) continue;
+      const q = [...sides.nodes.subarray(s*sides.n, (s+1)*sides.n)].map(v => [0,1,2].map(k => x[3*v+k] - mid[k])), N = sides.n === 3 ? 8 : 1, c = color["s" + sides.tags[s]];
+      const p = i => { const t = i/N; return N === 1 ? q[i] : [0,1,2].map(k => q[0][k]*(1-t)*(1-2*t) + q[1][k]*t*(2*t-1) + q[2][k]*4*t*(1-t)); };
+      for (let i = 0; i < N; i++) { l.add(...p(i), c); l.add(...p(i+1), c); }
+    }
+  } else if (view.two) {                                                        // the true section with a plane
+    const cutEdge = (i, j) => { const u = x[3*i+a] - at, v = x[3*j+a] - at, s = u / (u - v); return [0,1,2].map(k => x[3*i+k] + s * (x[3*j+k] - x[3*i+k]) - mid[k]); };
+    const above = i => x[3*i+a] >= at;
+    for (let e = 0; e < cells.tags.length; e++) {
+      const v = cells.nodes.subarray(e*cells.n, e*cells.n+4), up = [], down = [];
+      for (const i of v) (above(i) ? up : down).push(i);
+      if (!up.length || !down.length || !shown(e)) continue;
+      count++;
+      const c = cell(e), one = up.length === 1 ? up : down, rest = one === up ? down : up;
+      if (one.length === 1) for (const j of rest) o.add(...cutEdge(one[0], j), c);
+      else { const p = [[0,0],[0,1],[1,1],[1,0]].map(([i, j]) => cutEdge(up[i], down[j]));
+        for (const i of [0,1,2]) o.add(...p[i], c | 2 << 24);
+        for (const i of [0,2,3]) o.add(...p[i], c | 4 << 24); }
+    }
+    for (let s = 0; s < sides.tags.length; s++) {
+      if (hidden.has("s" + sides.tags[s])) continue;
+      const v = sides.nodes.subarray(s*sides.n, s*sides.n+3), p = [];
+      for (let i = 0; i < 3; i++) { const j = (i+1) % 3; if (above(v[i]) !== above(v[j])) p.push(cutEdge(v[i], v[j])); }
+      if (p.length === 2) for (const q of p) l.add(...q, color["s" + sides.tags[s]]);
+    }
+  } else {                                                                      // whole elements on one side of the plane
+    const keep = new Uint8Array(cells.tags.length);
+    for (let e = 0; e < keep.length; e++) if (shown(e) && (!view.cut || (m.c[3*e+a] - at) * view.side <= 0)) { keep[e] = 1; count++; }
+    const w = cells.n, parts = 2;
+    const nodes = f => { const e = f >> 2; return (w === 10 ? FACE6 : FACES)[f & 3].map(i => cells.nodes[e*w+i]); };
+    for (let s = 0; s < sides.tags.length; s++) {
+      if (hidden.has("s" + sides.tags[s])) continue;
+      const f = m.sideFace[s], g = f < 0 ? -1 : m.next[f], e = f >= 0 && keep[f >> 2] ? f >> 2 : g >= 0 && keep[g >> 2] ? g >> 2 : -1;
+      if (e >= 0) face(o, sides.nodes.subarray(s*sides.n, (s+1)*sides.n), byQ ? ramp(m.q[e]) : color["s" + sides.tags[s]], sides.tags.length < 5e4 ? 4 : 2);
+    }
+    for (let f = 0; f < m.next.length; f++) {
+      if (!keep[f >> 2] || m.isSide[f]) continue;
+      const g = m.next[f]; if (g < 0 || !keep[g >> 2]) face(o, nodes(f), cell(f >> 2), parts);
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, triBuf); gl.bufferData(gl.ARRAY_BUFFER, o.f.subarray(0, 4*o.n), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf); gl.bufferData(gl.ARRAY_BUFFER, l.f.subarray(0, 4*l.n), gl.STATIC_DRAW);
+  $("info").textContent = `${count.toLocaleString("en")} of ${cells.tags.length.toLocaleString("en")} ${dim === 3 ? "tetrahedra" : "triangles"} ${view.two && dim === 3 ? `cut by ${"XYZ"[a]} = ${+at.toPrecision(4)}` : "shown"}`
+    + ` · ${view.two ? "drag to pan" : "drag to turn, right-drag to pan"}, wheel to zoom`;
+  draw();
+}
+
+// ---------- WebGL. All views are orthographic.
+const canvas = $("c"), gl = canvas.getContext("webgl2", {antialias: true});
+if (!gl) $("info").textContent = "This browser has no WebGL 2";
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const h = gl.createShader(t); gl.shaderSource(h, "#version 300 es\nprecision highp float;precision highp int;\n" + s); gl.compileShader(h);
+    if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h); }
+  gl.bindAttribLocation(p, 0, "a"); gl.bindAttribLocation(p, 1, "c"); gl.bindAttribLocation(p, 2, "b"); gl.linkProgram(p); return p;
+}
+const VIEW = "uniform mat3 rot;uniform vec3 at;uniform vec2 scale;uniform float depth;vec4 place(vec3 p){vec3 v=rot*(p-at);return vec4(v.xy*scale,-v.z*depth,1.);}\n";
+const triP = program(VIEW + `in vec3 a;in uvec4 c;out vec3 col,bar,pos;
+  void main(){gl_Position=place(a);pos=rot*a;col=vec3(c.rgb)/255.;int i=gl_VertexID%3;bar=vec3(i==0,i==1,i==2)+vec3((c.a&1u)!=0u,(c.a&2u)!=0u,(c.a&4u)!=0u);}`,
+  `in vec3 col,bar,pos;uniform float edges,px,lit;out vec4 o;
+  void main(){vec3 n=normalize(cross(dFdx(pos),dFdy(pos)));float s=mix(1.,.45+.55*abs(dot(n,normalize(vec3(.25,.4,1.)))),lit);
+  vec3 w=fwidth(bar),d=bar/max(w,1e-9);float e=min(d.x,min(d.y,d.z));float line=1.-smoothstep(.5*px,1.3*px,e);
+  float dense=max(w.x,max(w.y,w.z));line*=edges*(1.-smoothstep(.15,.6,dense)*.75);
+  o=vec4(mix(col*s,vec3(.05,.07,.1),line*.8),1.);}`);
+const lineP = program(VIEW + `in vec3 a;in vec3 b;in uvec4 c;uniform vec2 size;uniform float px;out vec3 col;
+  void main(){vec4 p=place(a),q=place(b);vec2 d=(q.xy-p.xy)*size;d=dot(d,d)>0.?normalize(d):vec2(1,0);vec2 n=vec2(-d.y,d.x);
+  int i=gl_VertexID;p=(i&1)==0?p:q;float s=(i&2)==0?-1.:1.;float e=(i&1)==0?-1.:1.;p.xy+=(n*s+d*e*.5)*px*3.5/size;p.z-=.001;gl_Position=p;col=vec3(c.rgb)/255.;}`,
+  "in vec3 col;out vec4 o;void main(){o=vec4(mix(col,vec3(1),.35),1);}");
+const triBuf = gl.createBuffer(), lineBuf = gl.createBuffer(), triV = gl.createVertexArray(), lineV = gl.createVertexArray();
+gl.bindVertexArray(triV); gl.bindBuffer(gl.ARRAY_BUFFER, triBuf);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0); gl.enableVertexAttribArray(1); gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_BYTE, 16, 12);
+gl.bindVertexArray(lineV); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.enableVertexAttribArray(1); gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_BYTE, 32, 12);
+gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 32, 16);
+for (const i of [0,1,2]) gl.vertexAttribDivisor(i, 1);
+
+const cam = {yaw: -0.6, pitch: 0.45, at: [0,0,0], zoom: 1};                     // zoom: pixels for each unit
+function axes() {                                                               // right, up, and towards the viewer
+  if (view.two) return m && m.dim === 3 ? [[[0,1,0],[0,0,1],[1,0,0]], [[1,0,0],[0,0,1],[0,-1,0]], [[1,0,0],[0,1,0],[0,0,1]]][view.axis] : [[1,0,0],[0,1,0],[0,0,1]];
+  const [c, s, d, e] = [Math.cos(cam.yaw), Math.sin(cam.yaw), Math.cos(cam.pitch), Math.sin(cam.pitch)];
+  return [[c, s, 0], [-s*e, c*e, d], [s*d, -c*d, e]];
+}
+function fit() {
+  if (!m) return;
+  cam.at = [0,0,0]; const h = m.hi.map((v, k) => (v - m.lo[k]) / 2), size = axes().slice(0, 2).map(r => 2 * r.reduce((s, v, k) => s + Math.abs(v) * h[k], 0));
+  cam.zoom = 0.86 * Math.min(canvas.clientWidth / size[0], canvas.clientHeight / size[1]); draw();
+}
+let pending = false;
+function draw() { if (!pending) { pending = true; requestAnimationFrame(render); } }
+function render() {
+  pending = false;
+  const px = devicePixelRatio, w = Math.round(canvas.clientWidth * px), h = Math.round(canvas.clientHeight * px);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h); gl.clearColor(.079, .09, .11, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  if (!m || !tris) return;
+  const r = axes(), rot = [0,1,2].flatMap(k => r.map(v => v[k])), R = Math.hypot(...m.hi.map((v, k) => v - m.lo[k])) / 2;
+  // Depth is measured from the middle of the mesh, so that panning never clips it
+  const back = dot(cam.at, r[2]), at = cam.at.map((v, k) => v - back * r[2][k]);
+  for (const [p, vao, n] of [[triP, triV, tris.n], [lineP, lineV, lines.n / 2]]) {
+    if (!n) continue;
+    const u = k => gl.getUniformLocation(p, k);
+    gl.useProgram(p); gl.bindVertexArray(vao);
+    gl.uniformMatrix3fv(u("rot"), false, rot); gl.uniform3fv(u("at"), at); gl.uniform2f(u("scale"), 2*cam.zoom*px/w, 2*cam.zoom*px/h); gl.uniform1f(u("depth"), .95 / R); gl.uniform1f(u("px"), px);
+    if (p === triP) { gl.uniform1f(u("edges"), $("edges").checked ? 1 : 0); gl.uniform1f(u("lit"), view.two ? 0 : 1); gl.drawArrays(gl.TRIANGLES, 0, n); }
+    else { gl.uniform2f(u("size"), w, h); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); }
+  }
+}
+const pan = (dx, dy) => { const [r, u] = axes(); cam.at = cam.at.map((v, k) => v + (-dx * r[k] + dy * u[k]) / cam.zoom); };
+canvas.onpointerdown = e => canvas.setPointerCapture(e.pointerId);
+canvas.onpointermove = e => {
+  if (!e.buttons) return;
+  if (view.two || e.buttons & 6 || e.shiftKey) pan(e.movementX, e.movementY);
+  else { cam.yaw -= e.movementX * .008; cam.pitch = Math.max(-1.57, Math.min(1.57, cam.pitch + e.movementY * .008)); }
+  draw();
+};
+canvas.oncontextmenu = e => e.preventDefault();
+canvas.addEventListener("wheel", e => { e.preventDefault(); const f = Math.exp(-e.deltaY * (e.deltaMode ? .05 : .0015)), b = canvas.getBoundingClientRect(), x = e.clientX - b.left - b.width/2, y = e.clientY - b.top - b.height/2;
+  pan(-x, -y); cam.zoom *= f; pan(x, y); draw(); }, {passive: false});
+new ResizeObserver(draw).observe(canvas);
+
+// ---------- controls
+let raf = 0; const rebuild = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(build); };
+function mode(two) {
+  if (two && !view.two && m?.dim === 3 && !view.cut) $("axis").value = "XYZ"[view.axis];
+  view.two = two; sync(); fit(); build();
+}
+function sync() {
+  $("v2").classList.toggle("on", view.two); $("v3").classList.toggle("on", !view.two);
+  $("cutbox").hidden = m?.dim === 2; $("axis").options[0].disabled = view.two; $("flip").hidden = view.two;
+  if (!view.two) $("axis").value = view.cut ? "XYZ"[view.axis] : "";
+  $("pos").disabled = !view.two && !view.cut; $("legend").hidden = $("color").value !== "quality";
+}
+function show(buf) {
+  m = prepare(parseMsh(buf)); color = {}; hidden = new Set();
+  const list = $("attrs"); list.textContent = ""; let i = 0;
+  for (const [p, g, d, title] of [["c", m.cells, m.dim, m.dim === 3 ? "Regions" : "Areas"], ["s", m.sides, m.dim - 1, m.dim === 3 ? "Surfaces" : "Lines"]]) {
+    const count = new Map(); for (const t of g.tags) count.set(t, (count.get(t) || 0) + 1);
+    if (count.size) list.insertAdjacentHTML("beforeend", `<div class="head">${title}</div>`);
+    for (const t of [...count.keys()].sort((a, b) => a - b)) {
+      const c = PALETTE[i++ % PALETTE.length], k = p + t; color[k] = pack(rgb(c));
+      const l = document.createElement("label"), box = document.createElement("input"), s = document.createElement("span"), name = document.createElement("span"), n = document.createElement("span");
+      box.type = "checkbox"; box.checked = true; box.onchange = () => { box.checked ? hidden.delete(k) : hidden.add(k); rebuild(); };
+      s.className = "swatch"; s.style.background = c; name.className = "grow"; name.style.flex = 1; name.textContent = `${t}  ${m.names[d + ":" + t] || ""}`; n.className = "num"; n.textContent = count.get(t).toLocaleString("en");
+      l.append(box, s, name, n); list.append(l);
+    }
+  }
+  $("controls").hidden = false; $("maxq").value = 1;
+  if (m.flatZ) view.two = true; else if (show.flat) view.two = false;
+  show.flat = m.flatZ; sync(); fit(); build();
+}
+const say = (t, bad) => { $("log").textContent = t; $("log").className = bad ? "error" : ""; };
+async function api(path, data) {
+  const r = await fetch("/api/" + path, data && {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)}).catch(() => { throw Error("No answer. Is serve.py still running?"); });
+  if (!r.ok) throw Error((await r.json()).error); return r;
+}
+let name = null, turn = 0;                                                      // turn: later requests win
+async function run() {
+  const me = ++turn; $("mesh").disabled = true; say("Meshing…");
+  try {
+    const b = await (await api("mesh", {text: $("text").value, name})).arrayBuffer(); if (me !== turn) return;
+    const n = new DataView(b).getUint32(0, true); show(b.slice(4 + n)); say(new TextDecoder().decode(new Uint8Array(b, 4, n)));
+  } catch (e) { if (me === turn) say(e.message, true); }
+  if (me === turn) $("mesh").disabled = false;
+}
+async function load(path, data) {
+  const me = ++turn; say("Loading…");
+  try { const t = (await (await api(path, data)).json()).text; if (me !== turn) return; $("text").value = t; await run(); } catch (e) { if (me === turn) say(e.message, true); }
+}
+async function openFile(f) {
+  const kind = f.name.split(".").pop().toLowerCase(); $("models").value = ""; name = null;
+  if (kind === "msh") { turn++; $("mesh").disabled = false; try { show(await f.arrayBuffer()); $("text").value = ""; say(f.name); } catch (e) { say(e.message, true); } }
+  else if (kind === "step" || kind === "stp") load("step", {name: f.name, text: await f.text()});
+  else if (kind === "json") { $("text").value = await f.text(); run(); }
+  else say("Only .json, .step and .msh files can be opened", true);
+}
+$("mesh").onclick = run;
+$("text").onkeydown = e => { if (e.key === "Enter" && e.ctrlKey && !$("mesh").disabled) run(); };
+$("models").onchange = e => { name = e.target.value; load("model", {name}); };
+$("open").onclick = () => $("file").click();
+$("file").onchange = e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ""; };
+$("v2").onclick = () => mode(true); $("v3").onclick = () => mode(false); $("fit").onclick = fit;
+addEventListener("keydown", e => { if (e.key === "f" && !e.ctrlKey && !/TEXTAREA|SELECT/.test(e.target.tagName)) fit(); });
+$("axis").onchange = e => { view.cut = e.target.value !== ""; if (view.cut) view.axis = "XYZ".indexOf(e.target.value); sync(); if (view.two) fit(); build(); };
+$("flip").onclick = () => { view.side *= -1; build(); };
+$("pos").oninput = $("maxq").oninput = rebuild; $("color").onchange = () => { sync(); build(); }; $("edges").onchange = draw;
+let depth = 0;
+addEventListener("dragenter", () => { depth++; document.body.classList.add("drop"); });
+addEventListener("dragleave", () => { if (!--depth) document.body.classList.remove("drop"); });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => { e.preventDefault(); depth = 0; document.body.classList.remove("drop"); if (e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]); });
+
+sync();
+api("models").then(r => r.json()).then(list => {
+  for (const n of list) $("models").add(new Option(n, n));
+  if (list.length) { name = $("models").value = list.includes("chip.json") ? "chip.json" : list[0]; load("model", {name}); }
+}).catch(e => say(e.message, true));
+</script>
+</body>
+</html>
