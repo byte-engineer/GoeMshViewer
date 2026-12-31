@@ -1,0 +1,6 @@
+[project]
+name = "goemsh-viewer"
+version = "0.1.0"
+description = "Local viewer for GeoMsh meshes in 3D and 2D"
+requires-python = ">=3.10"
+dependencies = []

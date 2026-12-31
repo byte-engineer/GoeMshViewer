@@ -1,4 +1,4 @@
-"""Local viewer for GeoMsh. Only needs Python:  python serve.py [--port 8123] [--exe path/to/geomsh.exe] [--no-open]"""
+"""Local viewer for GeoMsh. Start it with:  uv run serve.py [--port 8123] [--exe path/to/geomsh.exe] [--no-open]"""
 import argparse, json, re, shutil, struct, subprocess, tempfile, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
